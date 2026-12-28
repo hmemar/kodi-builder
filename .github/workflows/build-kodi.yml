@@ -1212,7 +1212,7 @@ jobs:
             # Strip any .apk extension the user may have included, then re-add it
             SAFE_NAME=$(echo "$CUSTOM" | sed 's/\.apk$//i' | tr ' ' '_')
           else
-            SAFE_NAME="Husham-Play-1.6-android-${ABI}"
+            SAFE_NAME="Husham-Play-1.7-android-${ABI}"
           fi
 
           OUT_NAME="${SAFE_NAME}.apk"
@@ -1245,10 +1245,10 @@ jobs:
         if: github.event.inputs.create_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.6-android-${{ steps.abi.outputs.value }}-${{ github.run_number }}
-          name: "Husham Play 1.6 — Android ${{ steps.abi.outputs.value }} — Build #${{ github.run_number }}"
+          tag_name: v1.7-android-${{ steps.abi.outputs.value }}-${{ github.run_number }}
+          name: "Husham Play 1.7 — Android ${{ steps.abi.outputs.value }} — Build #${{ github.run_number }}"
           body: |
-            ## Husham Play 1.6 — ${{ github.event.inputs.app_name }} APK
+            ## Husham Play 1.7 — ${{ github.event.inputs.app_name }} APK
 
             Free media player based on the open-source Kodi project (GPL-2.0-or-later). Source: this repository and upstream [xbmc/xbmc](https://github.com/xbmc/xbmc). Not affiliated with or endorsed by the XBMC Foundation.
 
@@ -1265,7 +1265,7 @@ jobs:
             | Built | ${{ github.run_number }} |
 
             ### Install (phone, tablet, Android TV, Fire TV)
-            1. Download the `.apk` file below (`Husham-Play-1.6-android-…`)
+            1. Download the `.apk` file below (`Husham-Play-1.7-android-…`)
             2. Transfer it to the device (USB, Files, or a Downloader-style app on TV)
             3. Enable **Unknown sources** / install from this source in system settings
             4. Open the APK to install. The launcher name and Android TV / Fire TV banner show **Husham Play** (leanback launcher + 320×180 banner).

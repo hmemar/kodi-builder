@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
+import urllib.error
 import urllib.parse
+import urllib.request
 
 import xbmc
 import xbmcaddon
@@ -88,22 +91,20 @@ def _write_iptv_instance(m3u_url, epg_url=''):
     addon-level keys and does not configure the live instance. Settings must
     live in userdata/addon_data/pvr.iptvsimple/instance-settings-1.xml.
     """
-    # Stop PVR so the client reloads settings from disk.
-    try:
-        xbmc.executebuiltin('StopPVRManager')
-    except Exception:
-        pass
-    xbmc.sleep(800)
-
     for dep in INPUTSTREAM_DEPS:
         _enable_addon(dep)
-    _enable_addon(PVR_ID)
+
+    # Disable the client before writing so it loads the new settings once.
+    _disable_addon(PVR_ID)
+    xbmc.sleep(800)
 
     inst_dir = _userdata('addon_data', PVR_ID)
     _ensure_dir(inst_dir)
 
     # Settings version 2 — same shape the GUI writes for Omega.
     pairs = [
+        ('kodi_addon_instance_name', 'Husham Play IPTV'),
+        ('kodi_addon_instance_enabled', 'true'),
         ('m3uPathType', '1'),          # remote URL
         ('m3uUrl', m3u_url),
         ('m3uCache', 'true'),
@@ -115,6 +116,9 @@ def _write_iptv_instance(m3u_url, epg_url=''):
     if epg_url:
         pairs.append(('epgUrl', epg_url))
         pairs.append(('epgCache', 'true'))
+    # Live TV only, to avoid indexing large movie and series lists.
+    pairs.append(('mediaEnabled', 'false'))
+    pairs.append(('defaultUserAgent', 'VLC/3.0.20'))
     # Avoid long connection-check stalls on bad networks
     pairs.append(('connectionchecktimeout', '10'))
     pairs.append(('connectioncheckinterval', '20'))
@@ -131,15 +135,8 @@ def _write_iptv_instance(m3u_url, epg_url=''):
     _write_text(inst_path, '\n'.join(lines))
     xbmc.log('Husham wizard: wrote %s' % inst_path, xbmc.LOGINFO)
 
-    # Bounce the client so PVR manager reloads the instance file.
-    _disable_addon(PVR_ID)
-    xbmc.sleep(500)
+    xbmc.sleep(300)
     _enable_addon(PVR_ID)
-    xbmc.sleep(500)
-    try:
-        xbmc.executebuiltin('StartPVRManager')
-    except Exception:
-        pass
 
     xbmcgui.Dialog().notification(
         'Husham Play',
@@ -156,6 +153,72 @@ def _normalize_xtream_server(server):
     if not server.startswith('http://') and not server.startswith('https://'):
         server = 'http://' + server
     return server
+
+
+def _check_xtream(base, user_q, pass_q, m3u):
+    """Return (verified, plain-English reason). Never download a whole playlist."""
+    headers = {'User-Agent': 'VLC/3.0.20'}
+    api = '%s/player_api.php?username=%s&password=%s' % (base, user_q, pass_q)
+
+    def describe(exc):
+        if isinstance(exc, urllib.error.HTTPError):
+            code = exc.code
+            if code in (401, 403):
+                return 'The server rejected the username/password or blocked access (HTTP %s).' % code
+            if code == 404:
+                return 'The server could not find the login or playlist address (HTTP 404). Check the server address and port.'
+            return 'The server returned an error (HTTP %s).' % code
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(reason, ssl.SSLError):
+            return 'A secure connection to the server could not be established: %s' % reason
+        if isinstance(reason, TimeoutError) or 'timed out' in str(reason).lower():
+            return 'The server did not respond within 10 seconds.'
+        return 'Could not reach the server: %s' % reason
+
+    def close_error(exc):
+        if isinstance(exc, urllib.error.HTTPError):
+            try:
+                exc.close()
+            except Exception:
+                pass
+
+    try:
+        try:
+            req = urllib.request.Request(api, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                raw = resp.read(65536)
+            data = json.loads(raw.decode('utf-8-sig'))
+            info = data.get('user_info') if isinstance(data, dict) else None
+            if isinstance(info, dict):
+                if str(info.get('auth', '')) == '1':
+                    return True, ''
+                return False, 'The server rejected the username/password. Check the details from your IPTV provider.'
+            api_error = 'The server did not return a valid login response.'
+        except Exception as exc:  # noqa: BLE001
+            api_error = describe(exc)
+            close_error(exc)
+
+        try:
+            req = urllib.request.Request(m3u, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                status = resp.getcode()
+                raw = resp.read(512)
+            if status != 200:
+                return False, 'The playlist server returned an error (HTTP %s).' % status
+            text = raw.decode('utf-8-sig', errors='replace').strip()
+            if not text:
+                return False, 'The server returned an empty playlist.'
+            if not text.startswith('#EXTM3U'):
+                return False, 'The server did not return an M3U playlist. ' + api_error
+            return True, ''
+        except Exception as exc:  # noqa: BLE001
+            playlist_error = describe(exc)
+            close_error(exc)
+            if playlist_error == api_error:
+                return False, playlist_error
+            return False, playlist_error + '\nLogin check: ' + api_error
+    except Exception as exc:  # noqa: BLE001
+        return False, 'Could not verify the login: %s' % type(exc).__name__
 
 
 def wizard_xtream():
@@ -177,11 +240,39 @@ def wizard_xtream():
     password = dialog.input('3/3 Password', type=xbmcgui.INPUT_ALPHANUM, option=xbmcgui.ALPHANUM_HIDE_INPUT)
     if not password:
         return
-    base = _normalize_xtream_server(server)
-    user_q = urllib.parse.quote(username, safe='')
-    pass_q = urllib.parse.quote(password, safe='')
-    m3u = '%s/get.php?username=%s&password=%s&type=m3u_plus' % (base, user_q, pass_q)
-    epg = '%s/xmltv.php?username=%s&password=%s' % (base, user_q, pass_q)
+    while True:
+        base = _normalize_xtream_server(server)
+        user_q = urllib.parse.quote(username, safe='')
+        pass_q = urllib.parse.quote(password, safe='')
+        m3u = '%s/get.php?username=%s&password=%s&type=m3u_plus&output=ts' % (base, user_q, pass_q)
+        epg = '%s/xmltv.php?username=%s&password=%s' % (base, user_q, pass_q)
+        try:
+            verified, reason = _check_xtream(base, user_q, pass_q, m3u)
+        except Exception as exc:  # noqa: BLE001
+            verified, reason = False, 'Could not verify the login: %s' % type(exc).__name__
+        if verified:
+            break
+        # Do not display credentials if an error message includes the request URL.
+        for secret in sorted({m3u, user_q, pass_q, username, password}, key=len, reverse=True):
+            if secret:
+                reason = reason.replace(secret, '***')
+        retry = xbmcgui.Dialog().yesno(
+            'Could not verify Xtream login',
+            reason + '\n\nWould you like to re-enter your details or save them anyway?',
+            nolabel='Save anyway',
+            yeslabel='Re-enter details',
+        )
+        if not retry:
+            break
+        server = dialog.input('1/3 Server address (host:port or full URL)', type=xbmcgui.INPUT_ALPHANUM, defaultt=server)
+        if not server:
+            return
+        username = dialog.input('2/3 Username', type=xbmcgui.INPUT_ALPHANUM, defaultt=username)
+        if not username:
+            return
+        password = dialog.input('3/3 Password', type=xbmcgui.INPUT_ALPHANUM, option=xbmcgui.ALPHANUM_HIDE_INPUT)
+        if not password:
+            return
     _write_iptv_instance(m3u, epg)
     dialog.ok(
         'Done',

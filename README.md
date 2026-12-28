@@ -1,10 +1,14 @@
 # Husham Play — custom media player builder
 
-**Husham Play 1.6** is a free, international media player by Dr Husham Memar.
+**Husham Play 1.7** is a free, international media player by Dr Husham Memar.
 
 It is based on the open-source Kodi project. Do not use the name "Kodi" or official Kodi logos in distribution marketing. Husham Play is **not affiliated with or endorsed by** the Kodi Foundation / XBMC Foundation.
 
 Package ID (Android): `com.husham.media` (unchanged from the earlier Husham Media name so installs update in place). Unrelated to the paid HushPlay smart-TV app.
+
+## What 1.7 includes
+
+- Setup wizard: checks the Xtream login before saving, requests MPEG-TS live streams, and writes the IPTV settings before enabling IPTV Simple Client once.
 
 ## What 1.6 includes
 
