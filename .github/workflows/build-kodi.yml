@@ -469,6 +469,7 @@ jobs:
                      plugin.video.youtube plugin.video.archive_org plugin.audio.radio_browser \
                      plugin.audio.soundcloud plugin.audio.podcasts \
                      script.module.inputstreamhelper script.module.requests script.module.xmltodict \
+                     script.module.pytz script.module.dateutil script.module.six \
                      service.subtitles.opensubtitles_com weather.openmeteo; do
             [ -d ~/kodi/addons/"$aid" ] && cp -a ~/kodi/addons/"$aid" ~/staged-addons/ && echo "staged $aid" || true
           done
@@ -1091,8 +1092,24 @@ jobs:
             if [ "$NEEDS_REPACK" = "true" ]; then
               echo "🔄 Re-running gradle to include injected custom config..."
               cd "$PACKAGING_DIR"
-              ANDROID_HOME="$ANDROID_SDK_ROOT" ./gradlew assembleRelease 2>&1 | tee -a ~/apk-package.log || \
-              ANDROID_HOME="$ANDROID_SDK_ROOT" ./gradlew assembleDebug 2>&1 | tee -a ~/apk-package.log || true
+              # make apk exports these from its Makefile; a bare ./gradlew does not,
+              # and xbmc/build.gradle then fails with "path may not be null ... path='null'"
+              # (storeFile file(System.getenv("KODI_ANDROID_STORE_FILE"))). That silent
+              # failure (hidden by "|| true") left the pre-Phase-3 APK without
+              # skin.husham.play/media/Textures.xbt in 1.7 runs #37/#38.
+              export KODI_ANDROID_STORE_FILE="${KODI_ANDROID_STORE_FILE:-$HOME/.android/debug.keystore}"
+              export KODI_ANDROID_STORE_PASSWORD="${KODI_ANDROID_STORE_PASSWORD:-android}"
+              export KODI_ANDROID_KEY_ALIAS="${KODI_ANDROID_KEY_ALIAS:-androiddebugkey}"
+              export KODI_ANDROID_KEY_PASSWORD="${KODI_ANDROID_KEY_PASSWORD:-android}"
+              rm -f "$HOME/.husham-repack-ok"
+              if ANDROID_HOME="$ANDROID_SDK_ROOT" ./gradlew assembleRelease 2>&1 | tee -a ~/apk-package.log; then
+                touch "$HOME/.husham-repack-ok"
+              elif ANDROID_HOME="$ANDROID_SDK_ROOT" ./gradlew assembleDebug 2>&1 | tee -a ~/apk-package.log; then
+                touch "$HOME/.husham-repack-ok"
+              else
+                echo "❌ Phase 3 gradle repack failed — the APK would miss injected skin textures/config"
+                exit 1
+              fi
             fi
           else
             echo "⚠️ Packaging assets dir not found at $ASSETS_DIR"
@@ -1106,11 +1123,27 @@ jobs:
         id: locate
         run: |
           echo "🔍 Locating final APK..."
-          APK=$(find ~ -name "*.apk" 2>/dev/null \
-            | grep -v ".gradle" \
-            | grep -v "/tmp/" \
-            | grep -v "aligned" \
-            | head -1)
+          # Prefer the Gradle output APK: Phase 3 re-runs gradle, which rewrites
+          # xbmc/build/outputs/apk/<type>/xbmc-<type>.apk with the injected files.
+          # The copy make apk placed at ~/kodi/<app>app-<abi>-<type>.apk is the
+          # PRE-Phase-3 APK and must not be shipped when a repack was done.
+          APK=""
+          for cand in \
+              "$HOME/kodi-build/tools/android/packaging/xbmc/build/outputs/apk/release/xbmc-release.apk" \
+              "$HOME/kodi-build/tools/android/packaging/xbmc/build/outputs/apk/debug/xbmc-debug.apk"; do
+            if [ -f "$cand" ]; then APK="$cand"; break; fi
+          done
+          if [ -f "$HOME/.husham-repack-ok" ] && [ -z "$APK" ]; then
+            echo "❌ Phase 3 repack reported success but no Gradle output APK was found"
+            exit 1
+          fi
+          if [ -z "$APK" ]; then
+            APK=$(find ~ -name "*.apk" 2>/dev/null \
+              | grep -v ".gradle" \
+              | grep -v "/tmp/" \
+              | grep -v "aligned" \
+              | head -1)
+          fi
           if [ -z "$APK" ]; then
             echo "❌ No APK found. Logs:"
             tail -80 ~/apk-package.log 2>/dev/null || true
@@ -1199,6 +1232,39 @@ jobs:
           unzip -l "$APK" | grep -E "lib/$ABI/lib(pvr|inputstream)" | head -20
           rm -rf "$TMP"
 
+      - name: Ensure Husham Play skin textures are inside the APK
+        run: |
+          set -euo pipefail
+          APK="${{ steps.locate.outputs.apk_path }}"
+          [ -n "$APK" ] && [ -f "$APK" ] || { echo "❌ No APK"; exit 1; }
+          echo "APK before texture check: $APK"
+          TMP=$(mktemp -d)
+          # Guarantee every packed Estuary .xbt (Textures.xbt, curial.xbt, flat.xbt)
+          # is present under skin.husham.play/media/, whatever APK was located.
+          unzip -qo "$APK" 'assets/addons/skin.estuary/media/*.xbt' -d "$TMP"
+          if ! ls "$TMP/assets/addons/skin.estuary/media/"*.xbt >/dev/null 2>&1; then
+            echo "❌ No skin.estuary/media/*.xbt inside $APK — cannot supply skin textures"
+            exit 1
+          fi
+          mkdir -p "$TMP/assets/addons/skin.husham.play/media"
+          MISSING=0
+          for x in "$TMP/assets/addons/skin.estuary/media/"*.xbt; do
+            n=$(basename "$x")
+            if unzip -l "$APK" | grep -q "assets/addons/skin.husham.play/media/$n$"; then
+              echo "  ✅ skin.husham.play/media/$n already in APK"
+            else
+              cp -f "$x" "$TMP/assets/addons/skin.husham.play/media/$n"
+              MISSING=1
+              echo "  ➕ adding skin.husham.play/media/$n"
+            fi
+          done
+          if [ "$MISSING" = "1" ]; then
+            ( cd "$TMP" && zip -q -X "$APK" assets/addons/skin.husham.play/media/*.xbt )
+            echo "✅ Injected skin textures into APK"
+          fi
+          rm -rf "$TMP"
+          unzip -l "$APK" | grep 'skin.husham.play/media/' || true
+
       - name: Sign and zipalign APK
         id: sign
         run: |
@@ -1231,6 +1297,20 @@ jobs:
             --key-pass pass:android \
             --out "$OUT" \
             "$ALIGNED"
+
+          # Hard check on the exact APK that gets uploaded/released.
+          if ! unzip -l "$OUT" | grep -q 'assets/addons/skin.husham.play/media/Textures.xbt'; then
+            echo "❌ ERROR: assets/addons/skin.husham.play/media/Textures.xbt missing from final APK $OUT_NAME — refusing to ship a skin with invisible dialogs/focus"
+            exit 1
+          fi
+          echo "✅ Verified skin.husham.play/media/Textures.xbt in final APK"
+          for dep in script.module.pytz script.module.dateutil script.module.six; do
+            if ! unzip -l "$OUT" | grep -q "assets/addons/$dep/addon.xml"; then
+              echo "❌ ERROR: $dep (required by weather.openmeteo) missing from final APK"
+              exit 1
+            fi
+          done
+          echo "✅ Verified Open-Meteo dependencies in final APK"
 
           SIZE=$(du -sh "$OUT" | cut -f1)
           echo "✅ Signed APK: $OUT_NAME ($SIZE)"

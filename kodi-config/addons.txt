@@ -12,3 +12,7 @@ https://mirrors.kodi.tv/addons/omega/script.module.requests/script.module.reques
 https://mirrors.kodi.tv/addons/omega/script.module.xmltodict/script.module.xmltodict-0.12.0+matrix.2.zip
 https://mirrors.kodi.tv/addons/omega/service.subtitles.opensubtitles-com/service.subtitles.opensubtitles-com-1.0.90.zip
 https://mirrors.kodi.tv/addons/omega/weather.openmeteo/weather.openmeteo-1.0.29.zip
+# Open-Meteo weather dependencies (missing in 1.6/1.7 -> startup "Open-Meteo error" toast)
+https://mirrors.kodi.tv/addons/omega/script.module.pytz/script.module.pytz-2023.3.0+matrix.1.zip
+https://mirrors.kodi.tv/addons/omega/script.module.six/script.module.six-1.16.0+matrix.1.zip
+https://mirrors.kodi.tv/addons/omega/script.module.dateutil/script.module.dateutil-2.8.2.zip
