@@ -938,9 +938,12 @@ jobs:
               echo "✅ Injected staged addons into PREFIX share"
             fi
             # skin.husham.play is a pre-build fork of Estuary; cmake only
-            # packs Textures.xbt for skin.estuary. Copy the packed bundles
-            # so focus highlights, dialog panels and icons actually appear.
-            python3 "${{ github.workspace }}/scripts/copy-skin-textures.py" "$SHARE_DIR/addons"
+            # packs Textures.xbt for skin.estuary. On a cold cache, make apk
+            # (Phase 2) installs skin.husham.play and Estuary's .xbt into
+            # ASSETS_DIR, where Phase 3 copies and hard-verifies Textures.xbt.
+            if [ -d "$SHARE_DIR/addons/skin.husham.play" ] && [ -d "$SHARE_DIR/addons/skin.estuary/media" ]; then
+              python3 "${{ github.workspace }}/scripts/copy-skin-textures.py" "$SHARE_DIR/addons"
+            fi
             if [ -f "$SHARE_DIR/system/addon-manifest.xml" ]; then
               python3 "${{ github.workspace }}/scripts/patch-addon-manifest.py" "$SHARE_DIR/system/addon-manifest.xml"
             fi
